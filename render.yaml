@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: mp-engine
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/ping
+    autoDeploy: true
