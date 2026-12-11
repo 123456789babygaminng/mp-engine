@@ -108,6 +108,8 @@ def friendly(err):
     """Turn a yt-dlp error into one sentence that says what to do."""
     m = str(err)
     low = m.lower()
+    if "needs to be reloaded" in low:
+        return "YouTube asked MP to try again. Paste the link once more."
     if "not a bot" in low or "confirm you" in low or "rate-limit" in low or "429" in low or "too many requests" in low:
         return "This site is blocking MP's server right now. Try a link from another site."
     if "unsupported url" in low:
@@ -169,7 +171,7 @@ def normalize_url(u):
 
 
 # ---------- YouTube client fallback ----------
-YT_CLIENTS = [None, ["tv"], ["android_vr"], ["web_embedded"], ["mweb"], ["tv_simply"], ["web_safari"]]
+YT_CLIENTS = [None, ["web_safari"], ["mweb"], ["tv"], ["web_embedded"], ["tv_simply"], ["android_vr"]]
 yt_good = {"client": None}          # the client that worked last time is tried first
 
 
@@ -199,7 +201,7 @@ def extract(url, opts, download=False, errors=None):
             if errors is not None:
                 errors.append(f"{c}: {str(e)[:300]}")
             low = str(e).lower()
-            if not is_youtube(url) or not ("bot" in low or "sign in" in low or "confirm you" in low or "unavailable" in low or "format" in low):
+            if not is_youtube(url) or "private" in low or "removed" in low or "terminated" in low:
                 break
     raise last
 
