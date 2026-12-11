@@ -252,7 +252,10 @@ def run_job(jid, url, kind, quality, fmt):
     def pp_hook(d):
         if d["status"] == "started":
             name = d.get("postprocessor", "")
-            job.update(phase="Converting" if "Extract" in name or "Convertor" in name else "Merging", progress=1.0)
+            if "Merger" in name:
+                job.update(phase="Merging", progress=1.0)
+            elif "Extract" in name or "Convertor" in name or "Remux" in name:
+                job.update(phase="Converting", progress=1.0)
 
     opts["progress_hooks"] = [hook]
     opts["postprocessor_hooks"] = [pp_hook]
