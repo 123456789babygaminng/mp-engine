@@ -133,6 +133,42 @@ def normalize_url(u):
     return u
 
 
+# ---------- YouTube client fallback ----------
+YT_CLIENTS = [None, ["tv"], ["android_vr"], ["web_embedded"], ["mweb"], ["tv_simply"], ["web_safari"]]
+yt_good = {"client": None}          # the client that worked last time is tried first
+
+
+def is_youtube(url):
+    return bool(re.search(r"(youtube\.com|youtu\.be|youtube-nocookie\.com)", url or "", re.I))
+
+
+def extract(url, opts, download=False, errors=None):
+    """extract_info; for YouTube try several player clients until one is not blocked."""
+    clients = [None]
+    if is_youtube(url):
+        first = yt_good["client"]
+        clients = ([first] if first else []) + [c for c in YT_CLIENTS if c != first]
+    last = None
+    for c in clients:
+        o = dict(opts)
+        if c:
+            o["extractor_args"] = {"youtube": {"player_client": c}}
+        try:
+            with yt_dlp.YoutubeDL(o) as ydl:
+                info = ydl.extract_info(url, download=download)
+            if is_youtube(url):
+                yt_good["client"] = c
+            return info
+        except Exception as e:  # noqa: BLE001
+            last = e
+            if errors is not None:
+                errors.append(f"{c}: {str(e)[:300]}")
+            low = str(e).lower()
+            if not is_youtube(url) or not ("bot" in low or "sign in" in low or "confirm you" in low or "unavailable" in low or "format" in low):
+                break
+    raise last
+
+
 # ---------- info ----------
 def build_info(info):
     duration = info.get("duration") or 0
@@ -216,9 +252,9 @@ def api_info():
         return jsonify(error="Too many links in a short time. Wait a few minutes, then try again."), 429
     if not url:
         return jsonify(error="Paste a link first. It starts with https://"), 400
+    errs = []
     try:
-        with yt_dlp.YoutubeDL(base_opts()) as ydl:
-            info = ydl.extract_info(url, download=False)
+        info = extract(url, base_opts(), errors=errs)
         if info.get("_type") == "playlist":
             entries = [e for e in (info.get("entries") or []) if e]
             if not entries:
@@ -230,7 +266,10 @@ def api_info():
             return jsonify(error="MP found no video or audio on this page."), 422
         return jsonify(out)
     except Exception as e:  # noqa: BLE001
-        return jsonify(error=friendly(e)), 422
+        body = {"error": friendly(e)}
+        if request.args.get("debug") == "1":
+            body["debug"] = errs
+        return jsonify(body), 422
 
 
 # ---------- download jobs ----------
@@ -287,10 +326,9 @@ def run_job(jid, url, kind, quality, fmt):
         suffix = f"{kbps}kbps" if fmt != "wav" else "wav"
 
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            if info.get("_type") == "playlist" and info.get("entries"):
-                info = next(e for e in info["entries"] if e)
+        info = extract(url, opts, download=True)
+        if info.get("_type") == "playlist" and info.get("entries"):
+            info = next(e for e in info["entries"] if e)
         files = [os.path.join(folder, f) for f in os.listdir(folder)
                  if not f.endswith((".part", ".ytdl", ".temp"))]
         files = [f for f in files if os.path.isfile(f)]
