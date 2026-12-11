@@ -48,7 +48,13 @@ def preflight(_p):
 
 @app.get("/api/ping")
 def api_ping():
-    return jsonify(ok=True, engine="mp", ytdlp=yt_dlp.version.__version__)
+    import shutil as _sh, urllib.request
+    try:
+        urllib.request.urlopen("http://127.0.0.1:4416/ping", timeout=2)
+        pot = True
+    except Exception:  # noqa: BLE001
+        pot = False
+    return jsonify(ok=True, engine="mp", ytdlp=yt_dlp.version.__version__, pot=pot, deno=bool(_sh.which("deno")))
 jobs = {}
 hits = {}
 
