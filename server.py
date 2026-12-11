@@ -185,6 +185,8 @@ def normalize_url(u):
 
 # ---------- YouTube client fallback ----------
 YT_CLIENTS = [None, ["web_safari"], ["mweb"], ["tv"], ["web_embedded"], ["tv_simply"], ["android_vr"]]
+# with cookies: web_safari gets HLS formats that need no PO token, tv needs none either
+YT_CLIENTS_COOKIES = [["web_safari"], ["tv"], None, ["mweb"], ["web_embedded"]]
 yt_good = {"client": None}          # the client that worked last time is tried first
 
 
@@ -197,7 +199,8 @@ def extract(url, opts, download=False, errors=None):
     clients = [None]
     if is_youtube(url):
         first = yt_good["client"]
-        clients = ([first] if first else []) + [c for c in YT_CLIENTS if c != first]
+        order = YT_CLIENTS_COOKIES if COOKIES else YT_CLIENTS
+        clients = ([first] if first else []) + [c for c in order if c != first]
     last = None
     for c in clients:
         o = dict(opts)
