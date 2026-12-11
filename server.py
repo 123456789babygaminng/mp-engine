@@ -89,6 +89,7 @@ if os.path.isfile(COOKIES_SRC):
     COOKIES = os.path.join(tempfile.gettempdir(), "mp-cookies.txt")   # writable copy, yt-dlp updates it
     shutil.copyfile(COOKIES_SRC, COOKIES)
 PROXY = os.environ.get("MP_PROXY") or None
+FFMPEG_DIR = os.environ.get("MP_FFMPEG") or None        # folder with ffmpeg/ffprobe, if not the one on PATH
 
 
 def base_opts():
@@ -98,6 +99,8 @@ def base_opts():
         o["cookiefile"] = COOKIES
     if PROXY:
         o["proxy"] = PROXY
+    if FFMPEG_DIR:
+        o["ffmpeg_location"] = FFMPEG_DIR
     return o
 
 
@@ -141,6 +144,21 @@ def fsize(f, duration):
     if not s and f.get("tbr") and duration:
         s = f["tbr"] * 1000 / 8 * duration
     return int(s) if s else None
+
+
+def probe_ok(path):
+    """True if ffprobe finds a real audio/video stream with a known codec and a duration."""
+    import json as _json, subprocess
+    try:
+        probe = os.path.join(FFMPEG_DIR, "ffprobe") if FFMPEG_DIR else "ffprobe"
+        r = subprocess.run([probe, "-v", "error", "-show_entries", "stream=codec_name,codec_type:format=duration",
+                            "-of", "json", path], capture_output=True, text=True, timeout=30)
+        d = _json.loads(r.stdout or "{}")
+        streams = [x for x in d.get("streams", []) if x.get("codec_type") in ("video", "audio")
+                   and x.get("codec_name") not in (None, "unknown")]
+        return bool(streams) and float((d.get("format") or {}).get("duration") or 0) > 0
+    except Exception:  # noqa: BLE001
+        return os.path.getsize(path) > 100_000
 
 
 def normalize_url(u):
@@ -351,16 +369,47 @@ def run_job(jid, url, kind, quality, fmt):
         opts["postprocessors"] = [pp]
         suffix = f"{kbps}kbps" if fmt != "wav" else "wav"
 
-    try:
-        info = extract(url, opts, download=True)
-        if info.get("_type") == "playlist" and info.get("entries"):
-            info = next(e for e in info["entries"] if e)
+    def finished_file():
         files = [os.path.join(folder, f) for f in os.listdir(folder)
                  if not f.endswith((".part", ".ytdl", ".temp"))]
         files = [f for f in files if os.path.isfile(f)]
-        if not files:
+        return max(files, key=os.path.getsize) if files else None
+
+    try:
+        # Some CDNs (TikTok) hand datacenter IPs a dummy file for one of their mirrors.
+        # Check every result with ffprobe; on junk, exclude that format and try again.
+        bad, info, path = [], None, None
+        base_format = opts.get("format", "b")
+        for attempt in range(5):
+            o = dict(opts)
+            if bad:
+                excl = "".join(f"[format_id!={b}]" for b in bad)
+                o["format"] = "/".join(part + excl if "+" not in part else
+                                       "+".join(x + excl for x in part.split("+"))
+                                       for part in base_format.split("/"))
+                if attempt == 4 and kind == "video" and fmt == "mp4":
+                    # last resort: take any version and re-encode to H.264 so it plays everywhere
+                    o["format"] = "b" + excl + "/bv*" + excl + "+ba"
+                    o["postprocessors"] = [{"key": "FFmpegVideoConvertor", "preferedformat": "mp4"}]
+                    o["postprocessor_args"] = {"videoconvertor": ["-c:v", "libx264", "-preset", "veryfast",
+                                                                  "-crf", "23", "-c:a", "aac"]}
+                job.update(phase="Trying another mirror", progress=0.0)
+            for f in os.listdir(folder):
+                os.remove(os.path.join(folder, f))
+            info = extract(url, o, download=True)
+            if info.get("_type") == "playlist" and info.get("entries"):
+                info = next(e for e in info["entries"] if e)
+            path = finished_file()
+            if path and probe_ok(path):
+                break
+            ids = [x.get("format_id") for x in (info.get("requested_formats") or [info]) if x.get("format_id")]
+            if not ids or all(i in bad for i in ids):
+                path = None
+                break
+            bad += [i for i in ids if i not in bad]
+            path = None
+        if not path:
             raise RuntimeError("no file")
-        path = max(files, key=os.path.getsize)
         size = os.path.getsize(path)
         if size > MAX_BYTES:
             raise RuntimeError("too big")
@@ -371,7 +420,8 @@ def run_job(jid, url, kind, quality, fmt):
         job.update(status="done", progress=1.0, phase="Ready", path=path, size=size,
                    name=f"{clean_name(info.get('title'))} [{suffix}].{ext}")
     except Exception as e:  # noqa: BLE001
-        msg = "This file is larger than 2 GB. Pick a smaller quality." if str(e) == "too big" else friendly(e)
+        msg = ("This file is larger than 2 GB. Pick a smaller quality." if str(e) == "too big" else
+               "The site sent MP a broken file. Try again or pick another quality." if str(e) == "no file" else friendly(e))
         job.update(status="error", error=msg)
         shutil.rmtree(folder, ignore_errors=True)
 
