@@ -82,6 +82,8 @@ def friendly(err):
     """Turn a yt-dlp error into one sentence that says what to do."""
     m = str(err)
     low = m.lower()
+    if "not a bot" in low or "confirm you" in low or "rate-limit" in low or "429" in low or "too many requests" in low:
+        return "This site is blocking MP's server right now. Try a link from another site."
     if "unsupported url" in low:
         return "MP cannot read this page. Try the direct link to the video or song."
     if "private" in low:
@@ -169,6 +171,20 @@ def build_info(info):
         audio[0]["tag"] = "Best"
         audio[1]["tag"] = "Recommended"
 
+    # direct file links (…/clip.mp4, …/song.mp3) often come without codec info: offer the original file
+    if not video and not audio and info.get("url"):
+        ext = (info.get("ext") or "").lower()
+        size = info.get("filesize") or info.get("filesize_approx")
+        if ext in ("mp4", "webm", "mkv", "mov", "m4v", "avi", "flv", "ts", "3gp"):
+            video = [{"id": "9999", "label": "Original", "detail": ext.upper(), "size": size,
+                      "tag": "Best", "tooBig": bool(size and size > MAX_BYTES)}]
+        if ext in ("mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac", "weba") or video:
+            for name, kbps in AUDIO_LEVELS:
+                s = int(duration * kbps * 1000 / 8) if duration else None
+                audio.append({"id": str(kbps), "label": name, "detail": f"{kbps} kbps", "size": s, "tooBig": False})
+            audio[0]["tag"] = "Best"
+            audio[1]["tag"] = "Recommended"
+
     thumb = info.get("thumbnail")
     if not thumb and info.get("thumbnails"):
         thumb = info["thumbnails"][-1].get("url")
@@ -251,7 +267,7 @@ def run_job(jid, url, kind, quality, fmt):
                               f"bv*[height<={h}]+ba/b[height<={h}]/b")
             opts["merge_output_format"] = "mp4"
             opts["postprocessors"] = [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}]
-        suffix = qlabel(h)
+        suffix = "original" if h >= 9999 else qlabel(h)
     else:
         kbps = int(quality)
         opts["format"] = "ba/b"
