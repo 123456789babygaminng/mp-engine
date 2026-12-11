@@ -6,6 +6,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY server.py .
 USER user
-ENV MP_HOST=0.0.0.0 MP_PORT=7860 MP_MAX_JOBS=3 PYTHONUNBUFFERED=1
+ENV MP_HOST=0.0.0.0 MP_PORT=7860 MP_MAX_JOBS=2 PYTHONUNBUFFERED=1
 EXPOSE 7860
-CMD ["sh", "-c", "gunicorn -w 1 --threads 16 -b 0.0.0.0:${PORT:-7860} --timeout 0 server:app"]
+CMD ["sh", "-c", "gunicorn -w 1 --threads 8 -b 0.0.0.0:${PORT:-7860} --timeout 0 server:app"]
