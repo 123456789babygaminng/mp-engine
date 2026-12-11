@@ -7,7 +7,7 @@ API:
   GET  /api/job/<id>                        -> status, progress, phase, error
   GET  /api/file/<id>                       -> the finished file (deleted shortly after)
 """
-import os, re, shutil, tempfile, threading, time, uuid
+import copy, os, re, shutil, tempfile, threading, time, uuid
 
 from flask import Flask, jsonify, request, send_file, send_from_directory
 import yt_dlp
@@ -107,7 +107,7 @@ FFMPEG_DIR = os.environ.get("MP_FFMPEG") or None        # folder with ffmpeg/ffp
 
 def base_opts():
     o = {"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": 20,
-         "noprogress": True, "restrictfilenames": False}
+         "noprogress": True, "restrictfilenames": False, "concurrent_fragment_downloads": 4}
     if COOKIES:
         o["cookiefile"] = COOKIES
     if PROXY:
@@ -183,6 +183,27 @@ def normalize_url(u):
     return u
 
 
+# ---------- info cache: the download reuses the analysis made for the list ----------
+INFO_TTL = 20 * 60
+info_cache = {}
+
+
+def cache_put(info, *urls):
+    now = time.time()
+    with lock:
+        for u in urls:
+            if u:
+                info_cache[u] = (now, info)
+        if len(info_cache) > 40:
+            for k, _ in sorted(info_cache.items(), key=lambda kv: kv[1][0])[:len(info_cache) - 40]:
+                info_cache.pop(k, None)
+
+
+def cache_get(url):
+    hit = info_cache.get(url)
+    return hit[1] if hit and time.time() - hit[0] < INFO_TTL else None
+
+
 # ---------- YouTube client fallback ----------
 YT_CLIENTS = [None, ["web_safari"], ["mweb"], ["tv"], ["web_embedded"], ["tv_simply"], ["android_vr"]]
 # with cookies: web_safari gets HLS formats that need no PO token, tv needs none either
@@ -239,7 +260,7 @@ def build_info(info):
     by_h = {}
     for f in formats:
         h = f.get("height")
-        if not h or f.get("vcodec") in (None, "none") or (playable and hevc(f)):
+        if not h or f.get("vcodec") in (None, "none"):
             continue
         size = fsize(f, duration)
         if f.get("acodec") in (None, "none") and size:
@@ -247,16 +268,20 @@ def build_info(info):
         cur = by_h.get(h)
         fps = f.get("fps") or 0
         short = min(h, f.get("width") or h)
+        only_hevc = hevc(f) and (cur["only_hevc"] if cur else True)
+        if cur and not hevc(f):
+            cur["only_hevc"] = False
         if not cur or fps > cur["fps"] or (size and (cur["size"] or 0) < size and fps >= cur["fps"]):
-            by_h[h] = {"fps": fps, "size": size, "short": short}
+            by_h[h] = {"fps": fps, "size": size, "short": short,
+                       "only_hevc": only_hevc if not cur else (cur["only_hevc"] and hevc(f))}
 
     video = []
     for h in sorted(by_h, reverse=True):
         v = by_h[h]
         fps = round(v["fps"]) if v["fps"] else None
         sh = v.get("short") or h
-        video.append({"id": str(h), "label": qlabel(sh),
-                      "detail": (f"{sh}p · " if sh >= 2160 else "") + (f"{fps} fps" if fps else ""),
+        bits = ([f"{sh}p"] if sh >= 2160 else []) + ([f"{fps} fps"] if fps else []) +                (["H.265, may not play everywhere"] if v.get("only_hevc") and playable else [])
+        video.append({"id": str(h), "label": qlabel(sh), "detail": " · ".join(bits),
                       "size": v["size"], "tooBig": bool(v["size"] and v["size"] > MAX_BYTES)})
     if video:
         video[0]["tag"] = "Best"
@@ -323,6 +348,7 @@ def api_info():
             info = entries[0]
         out = build_info(info)
         out["url"] = out["url"] or url
+        cache_put(info, url, out["url"])
         if not out["video"] and not out["audio"]:
             return jsonify(error="MP found no video or audio on this page."), 422
         return jsonify(out)
@@ -372,7 +398,10 @@ def run_job(jid, url, kind, quality, fmt):
             opts["format"] = (f"bv*[height<={h}][ext=webm]+ba[ext=webm]/bv*[height<={h}]+ba/b[height<={h}]/b")
             opts["merge_output_format"] = "webm"
         else:
-            opts["format"] = (f"bv*[height<={h}][vcodec^=avc1]+ba[ext=m4a]/b[height<={h}][vcodec^=avc]/"
+            opts["format"] = (f"bv*[height={h}][vcodec^=avc1]+ba[ext=m4a]/b[height={h}][vcodec^=avc]/"
+                              f"b[height={h}][vcodec^=h264]/bv*[height={h}][ext=mp4]+ba[ext=m4a]/"
+                              f"b[height={h}]/bv*[height={h}]+ba/"
+                              f"bv*[height<={h}][vcodec^=avc1]+ba[ext=m4a]/b[height<={h}][vcodec^=avc]/"
                               f"b[height<={h}][vcodec^=h264]/bv*[height<={h}][vcodec^=avc]+ba/"
                               f"bv*[height<={h}][ext=mp4]+ba[ext=m4a]/bv*[height<={h}]+ba/b[height<={h}]/b")
             opts["merge_output_format"] = "mp4"
@@ -414,7 +443,18 @@ def run_job(jid, url, kind, quality, fmt):
                 job.update(phase="Trying another mirror", progress=0.0)
             for f in os.listdir(folder):
                 os.remove(os.path.join(folder, f))
-            info = extract(url, o, download=True)
+            cached = cache_get(url)
+            info = None
+            if cached:
+                try:
+                    with yt_dlp.YoutubeDL(o) as ydl:
+                        info = ydl.process_ie_result(copy.deepcopy(cached), download=True)
+                except Exception:  # noqa: BLE001  (stale links etc.: analyse again)
+                    info = None
+                    for f in os.listdir(folder):
+                        os.remove(os.path.join(folder, f))
+            if info is None:
+                info = extract(url, o, download=True)
             if info.get("_type") == "playlist" and info.get("entries"):
                 info = next(e for e in info["entries"] if e)
             path = finished_file()
