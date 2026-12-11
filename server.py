@@ -195,25 +195,32 @@ def build_info(info):
     best_audio = max(audio_only, key=lambda f: f.get("abr") or f.get("tbr") or 0, default=None)
     audio_size = fsize(best_audio, duration) if best_audio else 0
 
+    def hevc(f):
+        return bool(re.match(r"(h265|hevc|hev1|hvc1|bytevc)", (f.get("vcodec") or "").lower()))
+
+    # H.265/ByteVC1-only qualities (TikTok) do not play everywhere: drop them when a playable version exists
+    playable = [f for f in formats if f.get("height") and f.get("vcodec") not in (None, "none") and not hevc(f)]
     by_h = {}
     for f in formats:
         h = f.get("height")
-        if not h or f.get("vcodec") in (None, "none"):
+        if not h or f.get("vcodec") in (None, "none") or (playable and hevc(f)):
             continue
         size = fsize(f, duration)
         if f.get("acodec") in (None, "none") and size:
             size += audio_size or 0
         cur = by_h.get(h)
         fps = f.get("fps") or 0
+        short = min(h, f.get("width") or h)
         if not cur or fps > cur["fps"] or (size and (cur["size"] or 0) < size and fps >= cur["fps"]):
-            by_h[h] = {"fps": fps, "size": size}
+            by_h[h] = {"fps": fps, "size": size, "short": short}
 
     video = []
     for h in sorted(by_h, reverse=True):
         v = by_h[h]
         fps = round(v["fps"]) if v["fps"] else None
-        video.append({"id": str(h), "label": qlabel(h),
-                      "detail": (f"{h}p · " if h >= 2160 else "") + (f"{fps} fps" if fps else ""),
+        sh = v.get("short") or h
+        video.append({"id": str(h), "label": qlabel(sh),
+                      "detail": (f"{sh}p · " if sh >= 2160 else "") + (f"{fps} fps" if fps else ""),
                       "size": v["size"], "tooBig": bool(v["size"] and v["size"] > MAX_BYTES)})
     if video:
         video[0]["tag"] = "Best"
@@ -249,6 +256,7 @@ def build_info(info):
         thumb = info["thumbnails"][-1].get("url")
     top = max(by_h) if by_h else None
     top_fps = round(by_h[top]["fps"]) if top and by_h[top]["fps"] else None
+    top_label = qlabel(by_h[top].get("short") or top) if top else None
     return {
         "url": info.get("webpage_url") or info.get("original_url"),
         "title": info.get("title") or "Untitled",
@@ -256,7 +264,7 @@ def build_info(info):
         "site": info.get("extractor_key") or info.get("extractor"),
         "thumbnail": thumb,
         "duration": duration,
-        "top": (qlabel(top) + (f" · {top_fps} fps" if top_fps else "")) if top else None,
+        "top": (top_label + (f" · {top_fps} fps" if top_fps else "")) if top else None,
         "video": video,
         "audio": audio,
     }
@@ -328,11 +336,12 @@ def run_job(jid, url, kind, quality, fmt):
             opts["format"] = (f"bv*[height<={h}][ext=webm]+ba[ext=webm]/bv*[height<={h}]+ba/b[height<={h}]/b")
             opts["merge_output_format"] = "webm"
         else:
-            opts["format"] = (f"bv*[height<={h}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<={h}][ext=mp4]+ba[ext=m4a]/"
-                              f"bv*[height<={h}]+ba/b[height<={h}]/b")
+            opts["format"] = (f"bv*[height<={h}][vcodec^=avc1]+ba[ext=m4a]/b[height<={h}][vcodec^=avc]/"
+                              f"b[height<={h}][vcodec^=h264]/bv*[height<={h}][vcodec^=avc]+ba/"
+                              f"bv*[height<={h}][ext=mp4]+ba[ext=m4a]/bv*[height<={h}]+ba/b[height<={h}]/b")
             opts["merge_output_format"] = "mp4"
             opts["postprocessors"] = [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}]
-        suffix = "original" if h >= 9999 else qlabel(h)
+        suffix = "original" if h >= 9999 else None   # filled in from the real file below
     else:
         kbps = int(quality)
         opts["format"] = "ba/b"
@@ -356,6 +365,9 @@ def run_job(jid, url, kind, quality, fmt):
         if size > MAX_BYTES:
             raise RuntimeError("too big")
         ext = os.path.splitext(path)[1].lstrip(".")
+        if suffix is None:
+            w, hh = info.get("width"), info.get("height")
+            suffix = qlabel(min(w, hh)) if w and hh else (qlabel(hh) if hh else "video")
         job.update(status="done", progress=1.0, phase="Ready", path=path, size=size,
                    name=f"{clean_name(info.get('title'))} [{suffix}].{ext}")
     except Exception as e:  # noqa: BLE001
