@@ -46,6 +46,19 @@ def preflight(_p):
     return ("", 204)
 
 
+@app.get("/api/mem")
+def api_mem():
+    def rd(f):
+        try:
+            return open(f).read().strip()
+        except Exception:  # noqa: BLE001
+            return None
+    out = {k: rd(f"/sys/fs/cgroup/{k}") for k in ("memory.current", "memory.max", "memory.peak")}
+    ev = rd("/sys/fs/cgroup/memory.events")
+    out["events"] = ev.replace(chr(10), ", ") if ev else None
+    return jsonify(out)
+
+
 @app.get("/api/ping")
 def api_ping():
     import shutil as _sh, urllib.request
