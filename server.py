@@ -54,7 +54,8 @@ def api_ping():
         pot = True
     except Exception:  # noqa: BLE001
         pot = False
-    return jsonify(ok=True, engine="mp", ytdlp=yt_dlp.version.__version__, pot=pot, deno=bool(_sh.which("deno")))
+    return jsonify(ok=True, engine="mp", ytdlp=yt_dlp.version.__version__, pot=pot, deno=bool(_sh.which("deno")),
+                   cookies=bool(COOKIES), proxy=bool(PROXY))
 jobs = {}
 hits = {}
 
@@ -79,9 +80,25 @@ AUDIO_LEVELS = [("High", 320), ("Standard", 192), ("Small", 128)]
 
 
 # ---------- helpers ----------
+# Optional, set on the host (never in the repo):
+#  - a YouTube cookies file as secret file  /etc/secrets/youtube-cookies.txt  (or MP_COOKIES=path)
+#  - a proxy URL in MP_PROXY, e.g. a residential proxy, so YouTube does not see a datacenter IP
+COOKIES_SRC = os.environ.get("MP_COOKIES", "/etc/secrets/youtube-cookies.txt")
+COOKIES = None
+if os.path.isfile(COOKIES_SRC):
+    COOKIES = os.path.join(tempfile.gettempdir(), "mp-cookies.txt")   # writable copy, yt-dlp updates it
+    shutil.copyfile(COOKIES_SRC, COOKIES)
+PROXY = os.environ.get("MP_PROXY") or None
+
+
 def base_opts():
-    return {"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": 20,
-            "noprogress": True, "restrictfilenames": False}
+    o = {"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": 20,
+         "noprogress": True, "restrictfilenames": False}
+    if COOKIES:
+        o["cookiefile"] = COOKIES
+    if PROXY:
+        o["proxy"] = PROXY
+    return o
 
 
 def friendly(err):
